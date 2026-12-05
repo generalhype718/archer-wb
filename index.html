@@ -665,7 +665,14 @@ function rwyNote(rwy,o50,roll,kind){
 /* ---- Performance tab ---- */
 function windOf(p){var w=num(S[p+'.wind']);if(w===null)return 0;w=Math.abs(w);return S[p+'.windDir']==='tail'?-w:w}
 function perfAll(){
- var r=R,dp=daCalc('dep'),ds=daCalc('dst'),tw=r.bewOK?r.tow.w:null,lw=r.bewOK?r.ldg.w:null,o={dp:dp,ds:ds};
+ var r=R,dp=daCalc('dep'),ds=daCalc('dst'),o={dp:dp,ds:ds};
+ if(r.state!=='ok'){
+  var why=r.state==='invalid'?'Fix invalid inputs on Loading first.':r.bewOK?'Fix the failed Loading checks first.':'Enter basic empty weight and its arm or moment on Loading first.';
+  var blocked=function(fig){return {fig:fig,err:'blocked',why:why}};
+  return {dp:dp,ds:ds,blocked:why,to0:{roll:blocked('5-11'),o50:blocked('5-7')},to25:{roll:blocked('5-13'),o50:blocked('5-9')},
+   ldDst:{roll:blocked('5-43'),o50:blocked('5-41')},ldDep:{roll:blocked('5-43'),o50:blocked('5-41')},gl:blocked('5-39'),cr:blocked('5-23')};
+ }
+ var tw=r.tow.w,lw=r.ldg.w;
  function run(fig,d,w,wind){return runChart(fig,d.ok?d.pa:null,d.ok?d.oC:null,w,wind)}
  o.to0={roll:run('5-11',dp,tw,windOf('dep')),o50:run('5-7',dp,tw,windOf('dep'))};
  o.to25={roll:run('5-13',dp,tw,windOf('dep')),o50:run('5-9',dp,tw,windOf('dep'))};
@@ -711,6 +718,7 @@ function renderPerf(){
  var tp=$('gl.terr')||document.querySelector('[data-k="gl.terr"]');if(tp){var de=daCalc('dep').el;tp.placeholder=de!==null?('departure '+fmt(de,0)+' ft'):'ft'}
  if(resultsHidden()){['perfTO','perfLD','perfGL','perfCR'].forEach(function(id){setHtml(id,'<p class="note">Hidden until you reveal.</p>')});return}
  var P=perfAll(),dRwy=num(S['dep.rwy']),aRwy=num(S['dst.rwy']);
+ if(P.blocked){['perfTO','perfLD','perfGL','perfCR'].forEach(function(id){setHtml(id,'<p class="trap"><b>Estimates unavailable.</b> '+esc(P.blocked)+'</p>')});return}
  function windTxt(p){var w=num(S[p+'.wind']);return w===null||w===0?'calm (no wind entered, so 0 kt)':fmt(Math.abs(w),0)+' kt '+(S[p+'.windDir']==='tail'?'tailwind':'headwind')}
  var h='<p class="note" style="margin-top:0">Departure '+(S['dep.id']?esc(S['dep.id'])+' ':'')+'conditions and takeoff weight. Wind used: <b>'+windTxt('dep')+'</b>. Chart conditions: full throttle before brake release, paved, level, dry runway (Figs 5-7 to 5-13).</p><small>Flaps 0° and 25° ground rolls come out close on the POH charts themselves (the POH example gives 1,073 ft on Fig 5-11 and 1,071 ft on Fig 5-13). Flaps 25° mainly shortens the distance over a 50 ft obstacle and lowers the lift-off speed.</small>';
  if(P.daCmp)h+='<small>Density altitude effect from the chart itself: Fig 5-7 over 50 ft, no wind, is about '+fmt(r10(P.daCmp.act),0)+' ft at your OAT versus '+fmt(r10(P.daCmp.std),0)+' ft at standard temperature for this pressure altitude ('+(P.daCmp.act>=P.daCmp.std?'+':'−')+fmt(Math.abs(P.daCmp.act/P.daCmp.std-1)*100,0)+'%).</small>';
@@ -744,7 +752,7 @@ var STORE_STATE='archerWB.state.v1',STORE_PROF='archerWB.profiles.v1';
 
 /* ================= helpers ================= */
 function $(id){return document.getElementById(id)}
-function num(v){if(v===null||v===undefined||v==='')return null;var x=parseFloat(String(v).replace(/,/g,''));return isFinite(x)?x:null}
+function num(v){if(v===null||v===undefined||String(v).trim()==='')return null;var txt=String(v).trim();if(/,/.test(txt)&&!/^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(txt))return null;var clean=txt.replace(/,/g,'');if(!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(clean))return null;var x=Number(clean);return Number.isFinite(x)?x:null}
 function z(v){return v===null?0:v}
 function fmt(x,d){if(x===null||x===undefined||!isFinite(x))return '—';return x.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d})}
 function tidy(x,d){return x===null||!isFinite(x)?'':String(+x.toFixed(d===undefined?2:d))}
@@ -777,9 +785,7 @@ function loadState(){
  S={};for(var k in DEF)S[k]=(o&&typeof o[k]==='string')?o[k]:DEF[k];
  if(S.cat!=='utility')S.cat='normal';
  if(S.bewSrc!=='arm')S.bewSrc='mom';
- if(S.fuelLb==='')S.fuelLb=DEF.fuelLb;
- if(S.taxiLb==='')S.taxiLb=DEF.taxiLb;
- if(S.burnLb==='')S.burnLb=DEF.burnLb;
+ // A deliberately cleared fuel field is not a declared zero.
 }
 function saveState(){lsSet(STORE_STATE,JSON.stringify(S))}
 
@@ -803,13 +809,27 @@ function envCheck(cat,w,cg){
 function compute(s){
  var r={};
  var bw=num(s.bewW),ba=num(s.bewArm),bm=num(s.bewMom);
+ var invalidInputs=[];
+ function checkInput(key,label,required,positive){
+  var raw=s[key],blank=raw===undefined||raw===null||String(raw).trim()==='';
+  var n=blank?null:num(raw);
+  if((blank&&required)||(!blank&&(n===null||(positive?n<=0:n<0)))){
+   invalidInputs.push({key:key,label:label,detail:positive?'Enter a positive finite number.':required?'Enter a finite number of zero or more. Use 0 only when intended.':'Enter a finite number of zero or more, or leave the station empty.'});
+  }
+ }
+ checkInput('bewW','Basic empty weight',false,true);
+ checkInput('bewArm','Basic empty weight arm',false,true);
+ checkInput('bewMom','Basic empty weight moment',false,true);
+ [['front','Front seat weight'],['rear','Rear seat weight'],['bag','Baggage weight']].forEach(function(k){checkInput(k[0],k[1],false,false)});
+ [['fuelLb','Usable fuel loaded'],['taxiLb','Taxi fuel'],['burnLb','Flight fuel burn']].forEach(function(k){checkInput(k[0],k[1],true,false)});
+ r.invalidInputs=invalidInputs;
  var bewArm=null,bewMom=null;
  if(bw!==null&&bw>0){
   if(s.bewSrc==='arm'&&ba!==null){bewArm=ba;bewMom=bw*ba}
   else if(bm!==null){bewMom=bm;bewArm=bm/bw}
   else if(ba!==null){bewArm=ba;bewMom=bw*ba}
  }
- r.bewOK=(bw!==null&&bw>0&&bewMom!==null);
+ r.bewOK=(bw!==null&&bw>0&&Number.isFinite(bewMom)&&bewMom>0&&Number.isFinite(bewArm)&&bewArm>0);
  r.bew={w:r.bewOK?bw:0,arm:bewArm,mom:r.bewOK?bewMom:0};
  var A=POH.arms;
  function row(w,arm){w=z(w);return {w:w,arm:arm,mom:w*arm}}
@@ -833,6 +853,11 @@ function compute(s){
  if(!r.bewOK)add('bew','Basic empty weight','warn','Missing','Enter this tail\'s basic empty weight and its arm or moment from the airplane record. Nothing below is final until you do.','POH §6.5 p6-5, Fig 6-5 p6-6');
  else if(!r.bewConfirmed)add('bew','Basic empty weight','warn',fmt(r.bew.w,1)+' lb @ '+fmt(r.bew.arm,2)+' in','Aircraft record confirmation needed. Tick the box once these numbers match the airplane\'s current weight and balance record. Entered data is not the same as a verified record.','POH §6.5 p6-5, Fig 6-5 p6-6');
  else add('bew','Basic empty weight','ok',fmt(r.bew.w,1)+' lb @ '+fmt(r.bew.arm,2)+' in','Confirmed against the airplane record'+(s.recDate?' dated '+s.recDate:'')+(s.pohId?' · POH '+s.pohId:'')+'. The POH cannot supply the empty weight.','POH §6.5 p6-5');
+ if(invalidInputs.length){
+  r.checks=invalidInputs.map(function(x){return {id:'input-'+x.key,label:x.label,status:'no',value:'Invalid input',detail:x.detail,cite:'Correct the Loading input before using results.'}});
+  r.fails=invalidInputs.length;r.state='invalid';
+  return r;
+ }
  var ul=c.ramp-(r.bewOK?r.bew.w:0);
  function wcheck(id,label,w,max,cite){var over=w-max;
   add(id,label,over>1e-9?'no':'ok',fmt(w,1)+' lb',over>1e-9?'Over the '+fmt(max,0)+' lb limit by '+fmt(over,1)+' lb.':(over>-0.05?'Right at the '+fmt(max,0)+' lb limit (no margin).':fmt(-over,1)+' lb under the '+fmt(max,0)+' lb limit.'),cite)}
@@ -959,12 +984,13 @@ function render(){
  $('bewMom').classList.toggle('derived',S.bewSrc==='arm'&&r.bewOK);
  function rowPill(id,key){
   var e=r.env[key];
+  if(r.invalidInputs.length){setHtml(id,pillFor('no','Invalid inputs'));return}
   if(!r.bewOK){setHtml(id,pillFor('warn','Need BEW'));return}
   if(key==='zfw'){setHtml(id,pillFor('info','Info'));return}
   setHtml(id,pillFor(e.ok?'ok':'no',e.ok?'In limits':'Out'));
  }
  rowPill('s-zfw','zfw');rowPill('s-tow','tow');rowPill('s-ldg','ldg');
- setHtml('s-ramp',r.ramp.w>c.ramp+1e-9?pillFor('no','Over by '+fmt(r.ramp.w-c.ramp,0)):pillFor('ok','Weight OK'));
+ setHtml('s-ramp',r.invalidInputs.length?pillFor('no','Invalid inputs'):!r.bewOK?pillFor('warn','Need BEW'):r.ramp.w>c.ramp+1e-9?pillFor('no','Over by '+fmt(r.ramp.w-c.ramp,0)):pillFor('ok','Weight OK'));
  var hide=resultsHidden();
  var st=$('status');
  if(hide){
@@ -980,6 +1006,12 @@ function render(){
   setHtml('chart1',chartSVG(empty,'a'));setHtml('legend',LEGEND);
   setHtml('checks','<li><span>'+pillFor('info','Hidden')+'</span><span class="t">Limit checks are hidden until you reveal.</span><span class="d">Work the question first.</span></li>');
   setHtml('helpers','<p class="note">Planning numbers are hidden until you reveal.</p>');
+ }else if(r.invalidInputs.length){
+  st.className='no';
+  st.innerHTML='<span class="big">Invalid loading inputs</span><span class="sm">No loading, CG, or performance estimates until corrected.</span>';
+  ['zfw','ramp','tow','ldg'].forEach(function(k){['w-','c-','m-'].forEach(function(p){setHtml(p+k,'—')})});
+  setHtml('chart1',chartSVG({zfw:{w:0,cg:null},tow:{w:0,cg:null},ldg:{w:0,cg:null},env:{zfw:{ok:null},tow:{ok:null},ldg:{ok:null}},cat:r.cat},'a'));
+  setHtml('legend',LEGEND);setHtml('checks',checksHtml(r));setHtml('helpers','<p class="note">Correct the invalid inputs before using planning numbers.</p>');
  }else{
   st.className=r.state;
   var tag=r.state==='ok'?'Weight and CG within selected limits':(r.state==='no'?'Weight or CG outside selected limits'+(r.fails?(' ('+r.fails+' problem'+(r.fails>1?'s':'')+')'):''):'Enter basic empty weight');
@@ -996,7 +1028,7 @@ function render(){
  if(cn)cn.textContent=r.bewOK?(r.bewConfirmed?'This session treats the empty weight as confirmed.':'Aircraft record confirmation needed.'):'Enter the empty weight first, then confirm it against the record.';
  document.querySelectorAll('#catseg button').forEach(function(b){b.classList.toggle('on',b.getAttribute('data-cat')===S.cat)});
  var tb=$('teachBtn');if(tb){tb.classList.toggle('on',S.teachOn==='1');tb.setAttribute('aria-pressed',S.teachOn==='1'?'true':'false');tb.textContent=S.teachOn==='1'?'Teach it: On':'Teach it: Off'}
- setHtml('cgNotes',hide?'<p class="note">Hidden until you reveal.</p>':(cgNoteHtml('Takeoff',r.tow.w,r.tow.cg,r.cat)+cgNoteHtml('Landing',r.ldg.w,r.ldg.cg,r.cat)+'<small>Percent of the way from the forward limit (0%) to the aft limit (100%) at that weight. Bands are this app\'s wording; see Limits &amp; sources.</small>'));
+ setHtml('cgNotes',r.invalidInputs.length?'<p class="note">Correct the invalid inputs before plotting CG.</p>':hide?'<p class="note">Hidden until you reveal.</p>':(cgNoteHtml('Takeoff',r.tow.w,r.tow.cg,r.cat)+cgNoteHtml('Landing',r.ldg.w,r.ldg.cg,r.cat)+'<small>Percent of the way from the forward limit (0%) to the aft limit (100%) at that weight. Bands are this app\'s wording; see Limits &amp; sources.</small>'));
  renderTeach();renderAir();renderChartInputs();renderPerf();renderSheet();
  saveState();
 }
@@ -1026,6 +1058,7 @@ function helpersHtml(r){
 }
 
 function teachQuestions(r){
+ if(r.invalidInputs.length)return [{id:'invalid',ask:'Which Loading inputs must we fix before doing the math?',calc:r.invalidInputs.map(function(x){return x.label}).join(', '),exp:'Resolve every invalid input and recheck the approved loading data before calculating weight, CG, or performance.'}];
  var q=[],c=r.lim;
  if(r.bewOK&&r.burnLb>0&&r.tow.cg!==null&&r.ldg.cg!==null){
   var fwd=r.tow.cg<95-0.02,aft=r.tow.cg>95+0.02,moved=r.ldg.cg-r.tow.cg;
@@ -1110,7 +1143,9 @@ function renderAir(){
  if(!airBuilt){setHtml('da-dep',daHtml('dep','Estimated density altitude: departure'));setHtml('da-dst',daHtml('dst','Estimated density altitude: destination'));airBuilt=true}
  daResult('dep');daResult('dst');
  var hide=resultsHidden(),r=R;
- if(hide){
+ if(r.invalidInputs.length){
+  setHtml('airCarry','<h2>From Loading</h2><p class="trap">Correct the invalid loading inputs first.</p>');
+ }else if(hide){
   setHtml('airCarry','<h2>From Loading</h2><p class="note">Takeoff and landing weights are hidden until you reveal.</p>');
  }else{
   var ch='<h2>From Loading</h2><div class="grid2">';
@@ -1123,8 +1158,9 @@ function renderAir(){
   setHtml('dep-res','<p class="note">Estimated density altitude is hidden until you reveal.</p>');
   setHtml('dst-res','<p class="note">Estimated density altitude is hidden until you reveal.</p>');
   setHtml('vaTable','<tbody><tr><td colspan="6">Vo is hidden until you reveal.</td></tr></tbody>');
+  return;
  }
- var rows=[['Takeoff',R.tow.w],['Landing',R.ldg.w]];
+ var rows=[['Takeoff',r.state==='ok'?R.tow.w:null],['Landing',r.state==='ok'?R.ldg.w:null]];
  var cw=num(S.vaW);if(cw!==null)rows.push(['Your weight',cw]);
  var h='<thead><tr><th>Weight for</th><th>Weight (lb)</th><th>Vo (KIAS)</th><th>Vo (KCAS)</th><th>√ check (KIAS)</th><th>How</th></tr></thead><tbody>';
  rows.forEach(function(x){
@@ -1168,6 +1204,7 @@ function renderChartInputs(){
 /* ---- summary ---- */
 function renderSheet(){
  var r=R,c=r.lim,d=new Date();
+ if(r.invalidInputs.length){setHtml('sheet','<h2>Archer III Weight &amp; Balance</h2><div class="trap"><b>Invalid loading inputs. No loading, CG, or performance estimates.</b></div><ul class="checks">'+checksHtml(r)+'</ul>');return}
  if(resultsHidden()){setHtml('sheet','<div class="banner"><b>Teach it is on.</b> Tap Reveal to see the summary, or turn Teach it off.</div>');return}
  function line(label,k,kind){
   var x=r[k];return '<tr'+(kind==='sub'?' class="sub"':'')+'><th scope="row">'+label+'</th><td class="num">'+fmt(x.w,1)+'</td><td class="num">'+(kind==='sub'?(x.cg===null?'—':fmt(x.cg,2)):fmt(x.arm,2))+'</td><td class="num">'+(x.mom<0?'−':'')+fmt(Math.abs(x.mom),1)+'</td></tr>'}
@@ -1189,7 +1226,7 @@ function sheetAir(){
  var out='';
  [['dep','Departure'],['dst','Destination']].forEach(function(a){var d=daCalc(a[0]);
   out+='<div class="kv"><span>'+a[1]+(S[a[0]+'.id']?' '+esc(S[a[0]+'.id']):'')+': PA / OAT / estimated DA</span><b class="mono">'+(d.pa===undefined?'—':fmt(d.pa,0))+' / '+(d.oC===null?'—':fmt(d.oC,1)+'°C')+' / '+(d.da===undefined?'—':fmt(d.da,0)+' ft')+'</b></div>'+daNoteHtml(d)});
- var t=vaAt(R.tow.w),l=vaAt(R.ldg.w);
+ var t=R.state==='ok'?vaAt(R.tow.w):null,l=R.state==='ok'?vaAt(R.ldg.w):null;
  function vv(v){return !v?'—':(v.k===null?'~'+fmt(v.sqK,0)+' (estimate, below POH table)':fmt(v.k,0))+' KIAS'}
  out+='<div class="kv"><span>Vo at takeoff weight</span><b class="mono">'+vv(t)+'</b></div><div class="kv"><span>Vo at landing weight</span><b class="mono">'+vv(l)+'</b></div>';
  out+='<small>Weights and weather from Loading / Air &amp; speeds. Vo from POH §2.3 (113 KIAS at 2550 lb, 98 KIAS at 1917 lb, straight-line between). Estimated density altitude is an approximation.</small>';
@@ -1197,6 +1234,7 @@ function sheetAir(){
 }
 function sheetPerf(){
  var P=perfAll(),out='';
+ if(P.blocked)return '<tr><td colspan="3">Estimates unavailable. '+esc(P.blocked)+'</td></tr>';
  function est(x,unit){if(!x)return '—';if(x.err==='floor')return 'under '+fmt(x.lim,0)+' ft <span class="cite">(below the chart scale)</span>';if(x.err)return '<span class="cite">Not calculated: '+esc(x.why)+'</span>';var v=unit==='nm'?fmt(x.v,1):fmt(r10(x.v),0);return '≈ '+v+' '+unit+((x.clamps&&x.clamps.length)||(x.flags&&x.flags.length)?' <span class="cite">(read at chart edge, see Performance tab)</span>':'')}
  function man(k,unit){var v=num(S[k]);return v===null?'<span class="cite">—</span>':fmt(v,unit==='nm'?1:0)+' '+unit}
  function row(label,fig,x,k,unit){out+='<tr><td><b>'+label+'</b><br><span class="cite">Fig '+fig+', '+FIGPG[fig]+'</span></td><td class="mono">'+est(x,unit||'ft')+'</td><td class="mono">'+man(k,unit||'ft')+'</td></tr>'}
@@ -1227,6 +1265,7 @@ var VAL=(function(){
 })();
 function sheetRwy(){
  var P=perfAll(),d=num(S['dep.rwy']),a=num(S['dst.rwy']),h='';
+ if(P.blocked)return '';
  if(d!==null){h+='<div class="lbl">Takeoff, flaps up, vs departure runway</div>'+rwyNote(d,P.to0.o50,P.to0.roll,'takeoff')+'<div class="lbl">Takeoff, flaps 25°, vs departure runway</div>'+rwyNote(d,P.to25.o50,P.to25.roll,'takeoff')}
  if(a!==null){h+='<div class="lbl">Landing vs destination runway</div>'+rwyNote(a,P.ldDst.o50,P.ldDst.roll,'landing')}
  return h;
@@ -1285,11 +1324,12 @@ function bind(){
   else if(/^(fuel|taxi|burn)Gal$/.test(id)){var base=id.replace('Gal',''),g=num(e.value);var lb=g===null?'':tidy(g*POH.lbPerGal,2);S[base+'Lb']=lb;$(base+'Lb').value=lb}
   else if(k){
    if(e.type==='checkbox')S[k]=e.checked?'1':'';
-   else S[k]=(id==='n')?e.value.toUpperCase():e.value;
+   else S[k]=(id==='n')?e.value.toUpperCase():e.validity?.badInput?'malformed number':e.value;
    if(/^(fuel|taxi|burn)Lb$/.test(k))syncPair(k,k.replace('Lb','Gal'));
   }
   else return;
   if(S.teachOn==='1'&&k!=='teachOn'&&k!=='bewConfirm')S.teachReveal='';
+  if(id==='bewW'||id==='bewArm'||id==='bewMom'||id==='n'||id==='recDate'||id==='pohId'){S.bewConfirm='';$('bewConfirm').checked=false}
   warnNeg(e);render();
  });
  document.addEventListener('change',function(ev){var e=ev.target,k=e&&e.getAttribute&&e.getAttribute('data-k');if(!k)return;if(e.tagName==='SELECT'){S[k]=e.value;if(S.teachOn==='1')S.teachReveal='';render()}else if(e.type==='checkbox'){S[k]=e.checked?'1':'';render()}});
@@ -1300,7 +1340,7 @@ function bind(){
  $('profSave').addEventListener('click',function(){
   var n=normN(S.n);
   if(!n){toast('Type the N-number first.');$('n').focus();return}
-  if(!R.bewOK){toast('Enter the basic empty weight and arm or moment first.');return}
+  if(!R.bewOK||R.invalidInputs.length){toast('Correct the Loading inputs before saving this tail.');return}
   var p=getProfiles();
   if(p[n]&&!window.confirm('Replace the saved BEW for '+n+'?'))return;
   p[n]={bewW:R.bew.w,bewArm:+R.bew.arm.toFixed(4),bewMom:+R.bew.mom.toFixed(2),src:S.bewSrc,saved:new Date().toISOString(),recDate:S.recDate||'',pohId:S.pohId||'',fuelLb:S.fuelLb,taxiLb:S.taxiLb,burnLb:S.burnLb};
@@ -1335,7 +1375,7 @@ function bind(){
  });
  $('burnUse').addEventListener('click',function(){
   var h=num(S.hrs),g=num(S.gph);
-  if(h===null||g===null){toast('Enter hours and gallons per hour.');return}
+  if(h===null||g===null||h<0||g<0){toast('Enter nonnegative hours and gallons per hour.');return}
   S.burnLb=tidy(h*g*POH.lbPerGal,2);$('burnLb').value=S.burnLb;syncPair('burnLb','burnGal');render();toast('Burn set to '+fmt(h*g,1)+' gal.');
  });
  $('resetDef').addEventListener('click',function(){
@@ -1399,8 +1439,27 @@ function selftest(){
  t('POH Fig 6-9 takeoff 2550 lb / 233249',Math.abs(a.tow.w-2550)<1e-6&&Math.abs(a.tow.mom-233249)<0.5,fmt(a.tow.w,1)+' / '+fmt(a.tow.mom,1));
  t('POH Fig 6-9 CG about 91.5',Math.abs(a.tow.cg-91.47)<0.01,fmt(a.tow.cg,3));
  t('POH sample is within limits (normal)',a.state==='ok',a.state);
+ var sample={bewW:'1590',bewArm:'87.5',bewSrc:'arm',front:'340',rear:'340',fuelLb:'288',taxiLb:'8'};
+ [['front','-150'],['rear','-50'],['bag','-1'],['fuelLb','-12'],['taxiLb','-8'],['burnLb','-10'],['burnLb',''],['bewArm','0'],['front','150lbs']].forEach(function(pair){
+  var invalid=mk(Object.assign({},sample,{[pair[0]]:pair[1]}));
+  t('Loading rejects '+pair.join('='),invalid.state==='invalid'&&invalid.invalidInputs.some(function(x){return x.key===pair[0]})&&invalid.checks.every(function(c){return c.status!=='ok'}));
+  var prior=R;R=invalid;var blocked=perfAll();R=prior;
+  t('No performance with invalid '+pair[0],blocked.blocked&&blocked.to0.roll.err==='blocked'&&blocked.ldDst.o50.err==='blocked'&&blocked.cr.err==='blocked'&&blocked.gl.err==='blocked');
+ });
  var b=mk({bewW:'1590',bewArm:'87.5',bewSrc:'arm',front:'340',rear:'340',fuelLb:'289',taxiLb:'8'});
  t('1 lb over ramp 2558 is flagged',b.checks.some(function(x){return x.id==='ramp'&&x.status==='no'}));
+ var pp=R;R=b;t('Out-of-limits loading also blocks performance',!!perfAll().blocked);R=a;t('Legal sample still exposes performance functions',!perfAll().blocked);R=pp;
+ var overFuel=mk(Object.assign({},sample,{fuelLb:'294'}));
+ t('49 gal exceeds the POH usable capacity',overFuel.checks.some(function(c){return c.id==='fuel'&&c.status==='no'}));
+ var fuelShort=mk(Object.assign({},sample,{fuelLb:'6',taxiLb:'8'}));
+ t('1 gal loaded cannot cover 8 lb taxi',fuelShort.fuelAfter===-2&&fuelShort.checks.some(function(c){return c.id==='fburn'&&c.status==='no'}));
+ var bagOver=mk(Object.assign({},sample,{bag:'201'}));
+ t('201 lb baggage exceeds Normal baggage limit',bagOver.checks.some(function(c){return c.id==='bag'&&c.status==='no'}));
+ var cgAft=mk({bewW:'1590',bewArm:'91.5',bewSrc:'arm',front:'160',rear:'300',bag:'160',fuelLb:'72',taxiLb:'8'});
+ t('Aft CG rejected even with acceptable gross',cgAft.tow.w<2550&&cgAft.tow.cg>93&&cgAft.env.tow.ok===false&&cgAft.state==='no');
+ var byMoment=mk({bewW:'1600',bewMom:'140000',bewSrc:'mom',front:'340',fuelLb:'180',taxiLb:'8',burnLb:'60'});
+ t('Separate arm/moment input remains equivalent',Math.abs(byMoment.bew.arm-87.5)<1e-9&&byMoment.tow.w===2112&&byMoment.ldg.w===2052);
+
  var c=mk({bewW:'2548',bewMom:'218947.2',bewSrc:'mom',front:'400',rear:'10',bag:'10',fuelLb:'648',taxiLb:'8',burnLb:'120'});
  t('Excel numbers fail (overweight + fuel)',c.state==='no'&&c.checks.some(function(x){return x.id==='fuel'&&x.status==='no'}),'ramp '+fmt(c.ramp.w,0));
  t('Excel BEW arm about 85.93',Math.abs(c.bew.arm-85.93)<0.01,fmt(c.bew.arm,4));
